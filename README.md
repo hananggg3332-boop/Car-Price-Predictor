@@ -1,32 +1,40 @@
 # Car Price Predictor
 
-Estimates the auction price of a used car from its age, mileage, condition and model, with a Streamlit dashboard.
+Estimates the auction price of a used car, gives the range it usually falls in, and shows what similar cars really sold for.
 
 ![Pricing a car](screenshots/price-a-car.png)
 
 ## Results
 
-Trained on 48,000 cars and tested on 12,000 others.
+Measured on 52,698 cars the models never saw.
 
-| Model | Average error | Test R² | Cross-validated R² | Median error |
-|---|---|---|---|---|
-| Baseline (median) | $6,831 | -0.020 | -0.023 | 39.5% |
-| Linear Regression (ridge) | $2,400 | 0.812 | 0.797 | 12.4% |
-| **KNN Regressor** | $1,562 | 0.910 | 0.888 | 8.7% |
-| Random Forest | $1,663 | 0.904 | 0.877 | 9.3% |
+| Model | Trained on | Average miss | Typical miss | Within 10% of the real price | R² |
+|---|---|---|---|---|---|
+| **Gradient boosting** | 421,581 | $1,131 | 6.7% | 65% | 0.955 |
+| Random forest | 48,000 | $1,708 | 9.3% | 52% | 0.896 |
+| KNN | 48,000 | $1,583 | 8.7% | 55% | 0.908 |
+| Linear regression | 48,000 | $2,423 | 12.3% | 43% | 0.817 |
+| Median price | 421,581 | $6,922 | 39.5% | 14% | -0.024 |
 
-KNN was chosen on the cross-validated score. The baseline always answers with the median price.
+The price range in the dashboard held the real price for 80% of the test cars.
 
-## Why the project changed
+![Model results](screenshots/models.png)
 
-The first version predicted `remaining_years` and scored R² = 0.9988. That column came from a formula over age, mileage and condition, and the models received the same columns, so the score only showed they could copy the formula. This version predicts `sellingprice`, a recorded value. The first version is in `original_version/`.
+## How it works
 
-Two other fixes:
+- Gradient boosting (LightGBM) learns the log of the price, so a 10% miss counts the same on a cheap and an expensive car.
+- Inputs are age, mileage, condition, make, model, trim, body and gearbox.
+- The range comes from a separate 10% of cars: how far off the model was for cars in the same price band.
+
+## Cleaning that mattered
 
 - **Condition grades.** The file stores a grade of 2.8 as 28 but a grade of 3.0 as 3, so the best grade, 5, looked like one of the worst. `pricing.py` puts them on one scale.
-- **Repeat sales.** Only one sale per car (VIN) is kept, so the same car cannot be in both the training and the test part.
+- **Repeat sales.** Only one sale per car (VIN) is kept, so the same car cannot be in both training and test.
+- **MMR left out.** The auction's own estimate would give the model the answer.
 
-The auction's own estimate (`mmr`) is left out because it would give the model the answer.
+## Why the target changed
+
+The first version predicted `remaining_years` and scored R² = 0.9988. That column came from a formula over age, mileage and condition, and the models received the same columns, so the score only showed they could copy the formula. `sellingprice` is a recorded value. The first version is in `original_version/`.
 
 ## Data
 
@@ -39,18 +47,18 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-To train again, download `car_prices.csv` from the link, put it in this folder and run `python train.py`.
+To train again, put `car_prices.csv` in this folder and run `python train.py`.
 
 ## Files
 
-- `pricing.py`: cleaning rules and preprocessing
-- `train.py`: trains, compares and saves the best model
-- `car_price_model.ipynb`: the full analysis
 - `app.py`: the dashboard
-- `price_model.joblib`, `metrics.json`, `sample_cars.csv`, `test_predictions.csv`: made by `train.py`
+- `pricing.py`: cleaning rules and inputs
+- `train.py`: trains, compares and saves the model
+- `car_price_model.ipynb`: the full analysis
+- `price_model.joblib`, `metrics.json`, `catalog.json`, `sales.csv.gz`, `test_predictions.csv`: made by `train.py`
 
 ## Limits
 
-US sales, mostly from 2014 and 2015, with no accident or service history. Do not use it to set a price in Egypt.
+US sales, mostly from 2014 and 2015, with no accident or service history. Do not use it to set a price in Egypt. Pontiac is the weakest make, with a typical miss of about 18%.
 
 University team project, Machine Learning, Delta University.

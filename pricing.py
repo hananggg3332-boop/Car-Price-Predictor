@@ -41,3 +41,15 @@ def make_preprocessor(min_frequency: int = 20) -> ColumnTransformer:
             ("ohe", OneHotEncoder(handle_unknown="infrequent_if_exist", min_frequency=min_frequency)),
         ]), CAT_FEATURES),
     ])
+
+
+def categories_of(df: pd.DataFrame) -> dict:
+    return {c: sorted(df[c].dropna().unique().tolist()) for c in CAT_FEATURES}
+
+
+def for_boosting(df: pd.DataFrame, levels: dict) -> pd.DataFrame:
+    """Columns in the order the boosting model expects. A value it never saw becomes missing."""
+    out = df[NUM_FEATURES].astype(float)
+    for c in CAT_FEATURES:
+        out[c] = pd.Categorical(df[c], categories=levels[c])
+    return out[FEATURES]

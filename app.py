@@ -2,18 +2,19 @@
 Used-Car Price Dashboard (Streamlit)
 ------------------------------------
 Run:  streamlit run app.py
-Uses the files made by train.py: price_model.joblib, metrics.json, sample_cars.csv, test_predictions.csv
+Uses the files made by train.py: price_model.joblib, metrics.json, catalog.json, sales.csv.gz, test_predictions.csv
 """
 import json
 
 import joblib
+import lightgbm as lgb
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from pricing import FEATURES, TARGET
+from pricing import TARGET, for_boosting
 
 st.set_page_config(page_title="Car Price Predictor", page_icon="🚘", layout="wide")
 
@@ -112,116 +113,147 @@ def style_fig(fig, height=380):
 
 @st.cache_resource
 def load_model():
-    return joblib.load("price_model.joblib")
+    saved = joblib.load("price_model.joblib")
+    saved["booster"] = lgb.Booster(model_str=saved["booster"])
+    return saved
 
 
 @st.cache_data
 def load_files():
-    with open("metrics.json") as f:
-        metrics = json.load(f)
-    return metrics, pd.read_csv("sample_cars.csv"), pd.read_csv("test_predictions.csv")
+    with open("metrics.json") as f, open("catalog.json") as g:
+        return json.load(f), json.load(g), pd.read_csv("sales.csv.gz"), pd.read_csv("test_predictions.csv")
 
 
-metrics, cars, check = load_files()
+def estimate(rows):
+    """Price for each row, with the range that held 8 of 10 real prices in the check."""
+    m = load_model()
+    price = np.exp(m["booster"].predict(for_boosting(rows, m["levels"])))
+    low, high = np.array(m["ranges"])[np.digitize(price, m["edges"])].T
+    return price, price * low, price * high
+
+
+def nice(name):
+    return name.upper() if len(name) <= 3 else name.title()
+
+
+metrics, catalog, sales, check = load_files()
 res = pd.DataFrame(metrics["rows"])
-best = res[res["Model"] == metrics["best"]].iloc[0]
+best = res.iloc[-1]
 
 st.markdown(f"""
-<div class="topbar"><span>CAR PRICE PREDICTOR</span><span>REGRESSION DASHBOARD</span><span>USED-CAR INTELLIGENCE</span></div>
+<div class="topbar"><span>CAR PRICE PREDICTOR</span><span>{metrics['clean_rows']:,} US AUCTION SALES</span></div>
 <div class="hero">
   <div class="band"></div>
   <div class="ghost">COST</div>
   <div class="copy">
     <h1>What is this car worth?</h1>
-    <p>Models trained on US auction sales estimate the selling price of a used car
-    from its age, mileage, condition and model.</p>
+    <p>Describe a used car to see its likely auction price, the range it usually falls in, and what similar cars really sold for.</p>
   </div>
   {CAR_SVG}
-</div>
-<div class="spec">
-  <div><small>CARS AFTER CLEANING</small><b>{metrics['clean_rows']:,}</b></div>
-  <div><small>BEST MODEL</small><b>{best['Model'].replace(' Regressor', '')}</b></div>
-  <div><small>TEST R&sup2;</small><b>{best['R2 (Test)']:.3f}</b></div>
-  <div><small>AVERAGE ERROR</small><b>${best['MAE']:,.0f}</b></div>
 </div>
 """, unsafe_allow_html=True)
 st.write("")
 
-tab_predict, tab_models, tab_data, tab_about = st.tabs(["Price a car", "Models", "Data", "About"])
+tab_predict, tab_models, tab_about = st.tabs(["Price a car", "How good is it", "About the project"])
 
 with tab_predict:
-    f1, f2, f3 = st.columns(3)
-    with f1:
-        makes = cars["make"].value_counts()
-        make = st.selectbox("Make", sorted(makes.index), index=sorted(makes.index).index("toyota"))
-        of_make = cars[cars["make"] == make]
-        model_name = st.selectbox("Model", of_make["model"].value_counts().index.tolist())
-    with f2:
-        of_model = of_make[of_make["model"] == model_name]
-        trim = st.selectbox("Trim", of_model["trim"].value_counts().index.tolist() or ["unknown"])
-        bodies = of_model["body"].value_counts().index.tolist() or ["unknown"]
-        body = st.selectbox("Body", bodies)
-        transmission = st.selectbox("Transmission", ["automatic", "manual"])
-    with f3:
-        age = st.slider("Car age (years)", 0, 25, 4)
-        odometer = st.number_input("Odometer (miles)", 1_000, 400_000, 50_000, 1_000)
-        condition = st.slider("Condition grade", 1.0, 5.0, 3.5, 0.1)
-    row = pd.DataFrame([{"car_age": age, "odometer": odometer, "condition": condition * 10, "make": make,
-                         "model": model_name, "trim": trim, "body": body, "transmission": transmission}])
-    price = float(load_model().predict(row[FEATURES])[0])
-    g1, g2 = st.columns([1, 1.3])
-    with g1:
+    form, result = st.columns([1, 1.25], gap="large")
+    with form:
+        a, b = st.columns(2)
+        makes = sorted(catalog)
+        make = a.selectbox("Make", makes, index=makes.index("toyota"), format_func=nice)
+        names = sorted(catalog[make], key=lambda n: -catalog[make][n]["n"])
+        name = b.selectbox("Model", names, format_func=nice)
+        known = catalog[make][name]
+        a, b = st.columns(2)
+        trim = a.selectbox("Trim", known["trim"] or [None], format_func=lambda t: "Not known" if t is None else t.upper())
+        body = b.selectbox("Body", known["body"] or [None], format_func=lambda t: "Not known" if t is None else nice(t))
+        key = f"{make}/{name}"
+        age = st.slider("Age in years", 0, max(known["max_age"], 1), known["age"], key=f"age {key}")
+        odometer = st.number_input("Mileage in miles", 100, 400_000, int(round(known["odometer"], -3)) or 1000, 5_000, key=f"odo {key}")
+        condition = st.slider("Condition, from 1 (poor) to 5 (like new)", 1.0, 5.0, 3.5, 0.1)
+        gears = known["transmission"] or ["automatic"]
+        gear = st.radio("Gearbox", gears, format_func=nice, horizontal=True) if len(gears) > 1 else gears[0]
+    row = pd.DataFrame([{"car_age": age, "odometer": odometer, "condition": condition * 10, "make": make, "model": name,
+                         "trim": trim, "body": body, "transmission": gear}])
+    price, low, high = (float(v[0]) for v in estimate(row))
+    same = sales[(sales["make"] == make) & (sales["model"] == name)]
+    near = same[(same["car_age"] - age).abs().le(1) & same["odometer"].between(odometer * 0.7, odometer * 1.3)]
+    if trim and (near["trim"] == trim).sum() >= 3:
+        near = near[near["trim"] == trim]
+    with result:
         st.markdown(f"""<div class="panel"><h4>Estimated auction price</h4><div class="bignum">${price:,.0f}</div>
-<p>Half of the test predictions were within {best['Median % error']:.0f}% of the real price.</p></div>""", unsafe_allow_html=True)
-    with g2:
-        ages = np.arange(0, 16)
+<p>Most likely between <b>${low:,.0f}</b> and <b>${high:,.0f}</b>.</p></div>""", unsafe_allow_html=True)
+        fig = go.Figure()
+        fig.add_vrect(x0=low, x1=high, fillcolor=RED, opacity=.13, line_width=0)
+        if len(near):
+            fig.add_trace(go.Scatter(x=near[TARGET], y=np.random.RandomState(0).uniform(-.3, .3, len(near)), mode="markers",
+                                     marker=dict(color=GRAPHITE, size=9, opacity=.55), hovertemplate="Sold for $%{x:,.0f}<extra></extra>"))
+        fig.add_vline(x=price, line_color=RED, line_width=4)
+        fig.update_yaxes(visible=False, range=[-.6, .6])
+        fig.update_layout(title=f"{len(near)} similar real sales" if len(near) else "No similar sales in the sample", xaxis_title="Price ($)", showlegend=False)
+        st.plotly_chart(style_fig(fig, 230), width="stretch", config={"displayModeBar": False})
+        st.caption("Each dot is one sale of the same model, about the same age and mileage. The line is the estimate and the shaded part is the range.")
+
+    left, right = st.columns(2, gap="large")
+    with left:
+        ages = np.arange(0, known["max_age"] + 1)
         line = pd.concat([row] * len(ages), ignore_index=True)
         line["car_age"] = ages
-        line["odometer"] = (odometer / max(age, 1) * ages).clip(min=1_000)
-        fig = go.Figure(go.Scatter(x=ages, y=load_model().predict(line[FEATURES]), mode="lines+markers",
-                                   line=dict(color=RED, width=3)))
-        fig.update_layout(title="Same car at other ages, with mileage in proportion", xaxis_title="Age (years)", yaxis_title="Price ($)")
-        st.plotly_chart(style_fig(fig, 340))
+        line["odometer"] = np.maximum(odometer / max(age, 1) * ages, 1_000)
+        mid, lo, hi = estimate(line)
+        fig = go.Figure([go.Scatter(x=ages, y=hi, mode="lines", line=dict(width=0), hoverinfo="skip"),
+                         go.Scatter(x=ages, y=lo, mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(193,18,31,.13)", hoverinfo="skip"),
+                         go.Scatter(x=ages, y=mid, mode="lines", line=dict(color=RED, width=4), hovertemplate="%{x} years: $%{y:,.0f}<extra></extra>")])
+        fig.add_vline(x=age, line_color=GRAPHITE, line_dash="dash")
+        fig.update_layout(title="How it loses value, at the same miles per year", xaxis_title="Age (years)", yaxis_title="Price ($)", showlegend=False)
+        st.plotly_chart(style_fig(fig, 340), width="stretch", config={"displayModeBar": False})
+    with right:
+        changes = {"One year older": {"car_age": age + 1}, "10,000 more miles": {"odometer": odometer + 10_000},
+                   "Condition one grade lower": {"condition": max(condition - 1, 1) * 10}, "Condition one grade higher": {"condition": min(condition + 1, 5) * 10}}
+        moved = {k: float(estimate(row.assign(**v))[0][0]) - price for k, v in changes.items()}
+        fig = go.Figure(go.Bar(x=list(moved.values()), y=list(moved), orientation="h", marker_color=[RED if v < 0 else GRAPHITE for v in moved.values()],
+                               text=[f"{'+' if v > 0 else '-'}${abs(v):,.0f}" for v in moved.values()], textposition="outside", cliponaxis=False))
+        span = max(abs(v) for v in moved.values()) or 1
+        fig.update_layout(title="What would change the price")
+        fig.update_xaxes(range=[-span * 1.5, span * 1.5], title="Change in dollars")
+        st.plotly_chart(style_fig(fig, 340), width="stretch", config={"displayModeBar": False})
 
 with tab_models:
-    shown = res.rename(columns={"MAE": "MAE ($)", "RMSE": "RMSE ($)"})
-    st.dataframe(shown.style.format({"MAE ($)": "{:,.0f}", "RMSE ($)": "{:,.0f}", "R2 (Test)": "{:.3f}", "R2 (Train)": "{:.3f}",
-                                     "R2 (CV)": "{:.3f}", "Median % error": "{:.1f}"}), hide_index=True)
-    st.caption("The best model was chosen on cross-validation. KNN scores 1.0 on its training cars because each car "
-               "finds itself, so compare the CV and Test columns.")
-    m1, m2 = st.columns(2)
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Average miss", f"${best['MAE']:,.0f}")
+    k2.metric("Typical miss", f"{best['Median % error']:.1f}%")
+    k3.metric("Within 10% of the real price", f"{best['Within 10%']:.0f}%")
+    k4.metric("R²", f"{best['R2']:.3f}")
+    st.caption(f"Measured on {metrics['test_rows']:,} cars the model never saw. The price range held the real price for {metrics['coverage']:.0f}% of them.")
+    table = res.iloc[::-1].rename(columns={"MAE": "Average miss ($)", "RMSE": "RMSE ($)", "Median % error": "Typical miss (%)"})
+    st.dataframe(table.style.format({"Trained on": "{:,.0f}", "Average miss ($)": "{:,.0f}", "RMSE ($)": "{:,.0f}", "R2": "{:.3f}", "Typical miss (%)": "{:.1f}", "Within 10%": "{:.0f}%"}),
+                 hide_index=True, width="stretch")
+    m1, m2 = st.columns(2, gap="large")
     with m1:
-        fig = px.scatter(check, x="actual", y="predicted", opacity=.45, title="Actual and predicted price, 2,000 test cars ($)")
+        fig = px.scatter(check, x="actual", y="predicted", opacity=.4, title="Real and estimated price, 2,500 test cars")
         fig.update_traces(marker=dict(color=RED, size=5))
         fig.add_trace(go.Scatter(x=[0, 60000], y=[0, 60000], mode="lines", line=dict(color=GRAPHITE, dash="dash"), showlegend=False))
-        fig.update_xaxes(range=[0, 60000])
-        fig.update_yaxes(range=[0, 60000])
-        st.plotly_chart(style_fig(fig))
+        fig.update_xaxes(range=[0, 60000], title="Real price ($)")
+        fig.update_yaxes(range=[0, 60000], title="Estimate ($)")
+        st.plotly_chart(style_fig(fig, 420), width="stretch")
     with m2:
-        imp = pd.Series(metrics["importance"]).sort_values()
-        fig = px.bar(x=imp.values, y=imp.index, orientation="h", title="What the random forest relies on")
-        fig.update_traces(marker_color=GRAPHITE)
-        fig.update_layout(xaxis_title="Share of importance", yaxis_title="")
-        st.plotly_chart(style_fig(fig))
-
-with tab_data:
-    st.caption(f"Charts use a random sample of {len(cars):,} cleaned cars.")
-    d1, d2 = st.columns(2)
-    with d1:
-        fig = px.histogram(cars[cars[TARGET] < 60000], x=TARGET, nbins=50, title="Selling price ($)")
-        fig.update_traces(marker_color=RED)
-        st.plotly_chart(style_fig(fig))
-    with d2:
-        med = cars[cars["car_age"] <= 20].groupby("car_age")[TARGET].median().reset_index()
-        fig = px.line(med, x="car_age", y=TARGET, markers=True, title="Median price by age ($)")
-        fig.update_traces(line_color=GRAPHITE)
-        st.plotly_chart(style_fig(fig))
+        by_make = pd.Series(metrics["by_make"]).sort_values(ascending=False)
+        fig = go.Figure(go.Bar(x=by_make.values, y=[nice(m) for m in by_make.index], orientation="h", marker_color=GRAPHITE))
+        fig.update_layout(title="Typical miss by make (%)")
+        fig.update_yaxes(tickfont_size=10, dtick=1)
+        st.plotly_chart(style_fig(fig, 420), width="stretch")
 
 with tab_about:
     st.markdown(f"""
-<div class="panel"><h4>Why price and not remaining years</h4><p>The first version predicted remaining years, which came from a
-formula over age, mileage and condition. The models saw the same columns, so the near-perfect score only showed they could copy the formula.
-The selling price is a recorded value.</p></div>
-<div class="panel"><h4>What is left out</h4><p>The auction's own estimate (MMR) is excluded because it would hand the model the answer.</p></div>
-<div class="panel"><h4>Limits</h4><p>US auctions, mostly 2014 and 2015. No accident or service history. Do not use it to set a price in Egypt.</p></div>
+<div class="panel"><h4>Why price and not remaining years</h4><p>The first version predicted remaining years, which came from a formula over age, mileage and
+condition. The models saw the same columns, so the near-perfect score only showed they could copy the formula. The selling price is a recorded value.</p></div>
+<div class="panel"><h4>How it was trained</h4><p>{metrics['train_rows']:,} cars for training, {metrics['test_rows']:,} for setting the price range and {metrics['test_rows']:,} for the final
+test. A car that was sold twice is kept once. The auction's own estimate (MMR) is left out because it would give the model the answer.</p></div>
+<div class="panel"><h4>Limits</h4><p>US auction sales, mostly from 2014 and 2015, with no accident or service history. Do not use it to set a price in Egypt.</p></div>
 """, unsafe_allow_html=True)
+    imp = pd.Series(metrics["importance"]).sort_values()
+    fig = go.Figure(go.Bar(x=imp.values * 100, y=["Age" if n == "car_age" else "Mileage" if n == "odometer" else nice(n) for n in imp.index], orientation="h", marker_color=RED))
+    fig.update_layout(title="What the model relies on (%)")
+    st.plotly_chart(style_fig(fig, 340), width="stretch")
+    st.caption("Data: Vehicle Sales Data on Kaggle. University team project, Machine Learning, Delta University.")

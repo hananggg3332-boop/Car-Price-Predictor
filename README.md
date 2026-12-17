@@ -1,6 +1,6 @@
 # Car Price Predictor
 
-**Try it online:** https://car-price-predictor-xpcphrfye38ktxeqcgao3w.streamlit.app
+**Try it online:** https://car-price-predictor-xpcphrfye38ktxeqcgao3w.streamlit.app ([العربية](https://car-price-predictor-xpcphrfye38ktxeqcgao3w.streamlit.app/?lang=ar))
 
 Estimates the auction price of a used car, gives the range it usually falls in, and shows what similar cars really sold for.
 

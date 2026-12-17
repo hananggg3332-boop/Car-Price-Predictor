@@ -64,10 +64,14 @@ h1, h2, h3, h4 {{ font-family: 'Montserrat', sans-serif !important; color: {GRAP
                clip-path: polygon(34% 0, 56% 0, 86% 100%, 64% 100%); }}
 .hero .ghost {{ position:absolute; right:18px; top:6px; bottom:6px; writing-mode: vertical-rl; font:900 9.5rem/1 'Montserrat';
                 color: rgba(141,145,151,.35); letter-spacing:-.04em; user-select:none; }}
-.hero .copy {{ position:absolute; left:34px; top:52px; max-width: 470px; }}
+.hero .copy {{ position:absolute; left:34px; top:52px; max-width: min(470px, 34%); }}
 .hero h1 {{ font:800 2.7rem/1.08 'Montserrat'; margin:0 0 14px 0; color:{GRAPHITE}; }}
 .hero p {{ font-size:1.02rem; color:#44464b; margin:0; line-height:1.55; }}
 .hero svg.car {{ position:absolute; left:26%; bottom:22px; width:52%; filter: drop-shadow(0 14px 18px rgba(0,0,0,.25)); }}
+.topbar {{ padding-right: 190px; }}
+@media (max-width: 1000px) {{ .hero h1 {{ font-size: 2rem; }} .hero p {{ font-size: .92rem; }} }}
+@media (max-width: 760px) {{ .topbar {{ padding-right: 0; }} .hero {{ height: 330px; }} .hero .band, .hero .ghost {{ display: none; }}
+ .hero .copy {{ left: 22px; right: 22px; top: 26px; max-width: none; }} .hero svg.car {{ left: 14%; width: 72%; }} }}
 .spec {{ display:grid; grid-template-columns: repeat(4,1fr); background: linear-gradient(90deg,{RED_DARK},{RED});
          color:#fff; border-radius:0 0 4px 4px; }}
 .spec div {{ padding:16px 20px; border-right:1px solid rgba(255,255,255,.28); }}
